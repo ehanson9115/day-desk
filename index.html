@@ -279,6 +279,21 @@
   .panel.collapsed > :not(.panel-head) { display: none; }
   .panel.collapsed .panel-head { padding-bottom: 14px; }
   @media (prefers-reduced-motion: reduce) { .fold svg { transition: none; } }
+  /* Drag to reorder panels: grab the header (or the grip) and drop it anywhere on the board */
+  .board .panel-head { cursor: grab; touch-action: none; }
+  .board .panel-head .sub { margin-left: auto; }
+  .grip { all: unset; flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 4px; color: var(--muted); opacity: .45; cursor: grab; transition: opacity .15s ease, background-color .15s ease; }
+  .grip svg { width: 12px; height: 12px; }
+  .panel-head:hover .grip, .grip:focus-visible { opacity: 1; }
+  .grip:hover { background: var(--pink-2); }
+  .grip:focus-visible { outline: 2px solid var(--ht-border-focus); outline-offset: 1px; }
+  body.reordering, body.reordering * { cursor: grabbing !important; user-select: none; }
+  .panel.dragging { outline: 2px dashed var(--pink-7); outline-offset: 2px; box-shadow: 0 12px 32px -16px rgb(0 0 0 / 28%); }
+  .col.drop-target { background: color-mix(in oklab, var(--pink-2) 50%, transparent); border-radius: 8px; }
+  .board .col { min-height: 48px; transition: background-color .15s ease; }
+  .layout-reset { all: unset; cursor: pointer; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; font-size: 12.5px; margin-left: auto; }
+  .layout-reset:focus-visible { outline: 2px solid var(--ht-border-focus); outline-offset: 2px; border-radius: 2px; }
+  @media (prefers-reduced-motion: reduce) { .grip, .board .col { transition: none; } }
   /* Slack */
   .slk { display: block; padding: 9px 8px; border-radius: 6px; color: var(--fg); text-decoration: none; }
   .slk:hover { background: var(--ht-surface-component); text-decoration: none; }
@@ -558,6 +573,7 @@
       <div class="src"><span class="dot" id="dot-gra"></span>Granola</div>
       <div class="src"><span class="dot" id="dot-slk"></span>Slack</div>
       <div class="src" title="Synced from your Mac every 30 minutes"><span class="dot" id="dot-gh"></span>GitHub</div>
+      <button class="layout-reset" id="layout-reset" type="button" hidden>Reset panel order</button>
     </footer>
   </main>
 </div>
@@ -1553,6 +1569,102 @@ Last line: the one thing to finish before stopping.`;
 })();
 </script>
 <script>
+/* Reorder panels: drag a panel by its header (or its grip) to any spot on the board.
+   Keyboard: focus the grip, then arrow keys move it. Order is remembered in this browser only. */
+(() => {
+  const KEY = 'daydesk.layout';
+  const board = document.querySelector('#view-today .board');
+  if (!board) return;
+  const cols = [...board.querySelectorAll(':scope > .col')];
+  const idOf = (panel) => panel.querySelector('.panel-head h2')?.id;
+  const nameOf = (panel) => panel.querySelector('.panel-head h2')?.textContent.trim() || 'panel';
+  const defaultOrder = cols.map((c) => [...c.querySelectorAll(':scope > .panel')].map(idOf));
+  const current = () => cols.map((c) => [...c.querySelectorAll(':scope > .panel')].map(idOf));
+  const resetBtn = document.getElementById('layout-reset');
+  const live = Object.assign(document.createElement('div'), { className: 'sr-only' });
+  live.setAttribute('aria-live', 'polite');
+  live.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)';
+  document.body.append(live);
+
+  const apply = (order) => {
+    const byId = new Map([...board.querySelectorAll('.panel')].map((p) => [idOf(p), p]));
+    order.forEach((ids, i) => ids.forEach((id) => { const p = byId.get(id); if (p && cols[i]) cols[i].append(p); }));
+  };
+  const save = () => {
+    const order = current();
+    const custom = JSON.stringify(order) !== JSON.stringify(defaultOrder);
+    try { custom ? localStorage.setItem(KEY, JSON.stringify(order)) : localStorage.removeItem(KEY); } catch (_) {}
+    resetBtn.hidden = !custom;
+  };
+  try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (Array.isArray(saved)) { apply(saved); resetBtn.hidden = false; } } catch (_) {}
+  resetBtn.addEventListener('click', () => { apply(defaultOrder); save(); live.textContent = 'Panel order reset.'; });
+
+  // Where would the panel land for this pointer position? Nearest column by x, then before the first panel whose middle is below y.
+  const placeAt = (panel, x, y) => {
+    let col = cols[0], best = Infinity;
+    cols.forEach((c) => { const r = c.getBoundingClientRect(); const d = x < r.left ? r.left - x : x > r.right ? x - r.right : 0; if (d < best) { best = d; col = c; } });
+    const others = [...col.querySelectorAll(':scope > .panel')].filter((p) => p !== panel);
+    const before = others.find((p) => { const r = p.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    if (before) { if (panel.nextElementSibling !== before) col.insertBefore(panel, before); }
+    else if (col.lastElementChild !== panel) col.append(panel);
+    cols.forEach((c) => c.classList.toggle('drop-target', c === col));
+  };
+
+  board.querySelectorAll('.panel').forEach((panel) => {
+    const head = panel.querySelector('.panel-head');
+    const grip = document.createElement('button');
+    grip.type = 'button'; grip.className = 'grip';
+    grip.setAttribute('aria-label', `Move ${nameOf(panel)}. Use arrow keys.`);
+    grip.title = 'Drag to move';
+    grip.innerHTML = '<svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><circle cx="4" cy="2.5" r="1.1"/><circle cx="8" cy="2.5" r="1.1"/><circle cx="4" cy="6" r="1.1"/><circle cx="8" cy="6" r="1.1"/><circle cx="4" cy="9.5" r="1.1"/><circle cx="8" cy="9.5" r="1.1"/></svg>';
+    head.append(grip);
+
+    head.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      // The title toggles fold on click, so a drag only starts once the pointer moves a few pixels.
+      if (e.target.closest('a, input, textarea') || (e.target.closest('button') && !e.target.closest('.grip') && !e.target.closest('.fold'))) return;
+      const sx = e.clientX, sy = e.clientY;
+      let dragging = false;
+      const move = (ev) => {
+        if (!dragging) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          dragging = true;
+          head.setPointerCapture?.(e.pointerId);
+          panel.classList.add('dragging'); document.body.classList.add('reordering');
+        }
+        ev.preventDefault();
+        placeAt(panel, ev.clientX, ev.clientY);
+      };
+      const end = () => {
+        head.removeEventListener('pointermove', move); head.removeEventListener('pointerup', end); head.removeEventListener('pointercancel', end);
+        if (!dragging) return;
+        // Swallow the click that follows a drag so the panel doesn't also fold.
+        head.addEventListener('click', (c) => { c.stopPropagation(); c.preventDefault(); }, { capture: true, once: true });
+        panel.classList.remove('dragging'); document.body.classList.remove('reordering');
+        cols.forEach((c) => c.classList.remove('drop-target'));
+        save();
+      };
+      head.addEventListener('pointermove', move); head.addEventListener('pointerup', end); head.addEventListener('pointercancel', end);
+    });
+
+    grip.addEventListener('keydown', (e) => {
+      const col = panel.parentElement, ci = cols.indexOf(col);
+      const siblings = [...col.querySelectorAll(':scope > .panel')], i = siblings.indexOf(panel);
+      let moved = true;
+      if (e.key === 'ArrowUp' && i > 0) col.insertBefore(panel, siblings[i - 1]);
+      else if (e.key === 'ArrowDown' && i < siblings.length - 1) col.insertBefore(siblings[i + 1], panel);
+      else if ((e.key === 'ArrowLeft' && ci > 0) || (e.key === 'ArrowRight' && ci < cols.length - 1)) {
+        const to = cols[ci + (e.key === 'ArrowLeft' ? -1 : 1)];
+        const there = [...to.querySelectorAll(':scope > .panel')];
+        there[i] ? to.insertBefore(panel, there[i]) : to.append(panel);
+      } else moved = false;
+      if (!moved) return;
+      e.preventDefault(); grip.focus(); save();
+      const c = cols.indexOf(panel.parentElement), pos = [...panel.parentElement.querySelectorAll(':scope > .panel')].indexOf(panel);
+      live.textContent = `${nameOf(panel)} moved to column ${c + 1}, position ${pos + 1}.`;
+    });
+  });
+})();
 /* Collapsible panels: the heading becomes a toggle; open/closed is remembered in this browser only. */
 (() => {
   const KEY = 'daydesk.collapsed';
